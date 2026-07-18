@@ -1,0 +1,7 @@
+.venv/
+__pycache__/
+*.pyc
+tunnel.log
+server.log
+url.txt
+cloudflared.exe
