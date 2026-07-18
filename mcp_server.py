@@ -101,5 +101,15 @@ def render_setup_card(analysis: Analysis, min_rr: float = 1.5, high_rr: float = 
     return render_card(analysis.model_dump(), min_rr=min_rr, high_rr=high_rr)
 
 
+# lightweight endpoint for uptime/keep-alive pings (cron-job.org, etc.)
+from starlette.requests import Request
+from starlette.responses import PlainTextResponse
+
+
+@mcp.custom_route("/health", methods=["GET"])
+async def health(_request: Request) -> PlainTextResponse:
+    return PlainTextResponse("ok")
+
+
 if __name__ == "__main__":
     mcp.run(transport="streamable-http")
