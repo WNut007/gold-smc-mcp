@@ -5,6 +5,8 @@ sanity-checks the stop distance, and renders the Thai analyst card. stdlib only.
 """
 from __future__ import annotations
 
+from candle import candle_section
+
 
 def compute_rr(side: str, entry: float, stop: float, tp: float) -> float | None:
     """Reward:Risk for one target. None if the target is on the wrong side."""
@@ -120,7 +122,23 @@ def render_card(a: dict, min_rr: float = 1.5, high_rr: float = 8.0,
     sym, price = a.get("symbol", "?"), a.get("price")
     trend = {"up": "ขาขึ้น ↑", "down": "ขาลง ↓", "range": "sideway ↔"}.get(
         a.get("htf_trend"), a.get("htf_trend", "?"))
-    parts = [f"## 📊 {sym} @ {price}  ·  เทรนด์ TF ใหญ่: {trend}"]
+
+    # ── pattern-only: รูปไม่มีแกนราคา ตั้ง level ไม่ได้ ตอบแค่ pattern + bias% ──
+    if a.get("mode") == "pattern_only":
+        po = [f"## 🕯️ {sym} — อ่าน pattern อย่างเดียว"]
+        if a.get("narrative"):
+            po.append("\n" + a["narrative"])
+        cs = candle_section(a)
+        if cs:
+            po += ["", cs]
+        po += ["", "⚠️ รูปไม่มีแกนราคา/timeframe → ตั้ง entry–SL–TP ไม่ได้ "
+                   "ส่งรูปที่มีแกนราคามาด้วยถ้าอยากได้ level",
+               "", "---",
+               "*วิเคราะห์จากกราฟล้วน ๆ ไม่ใช่คำแนะนำการลงทุน — คุม risk/SL ตามระบบตัวเอง*"]
+        return "\n".join(po)
+
+    price_txt = f"{float(price):g}" if price is not None else "—"
+    parts = [f"## 📊 {sym} @ {price_txt}  ·  เทรนด์ TF ใหญ่: {trend}"]
     if a.get("narrative"):
         parts.append("\n" + a["narrative"])
     if a.get("current_price_verdict"):
@@ -130,7 +148,11 @@ def render_card(a: dict, min_rr: float = 1.5, high_rr: float = 8.0,
         rows = "\n".join(
             f"| {c['signal']} | {c['reading']} | {_arrow(c.get('dir','neutral'))} |"
             for c in a.get("confluence", []))
-        parts += ["", "| Signal | Reading | → |", "|---|---|:-:|", rows, "", "---",
+        parts += ["", "| Signal | Reading | → |", "|---|---|:-:|", rows]
+        cs = candle_section(a)
+        if cs:
+            parts += ["", cs]
+        parts += ["", "---",
                   "*วิเคราะห์จากกราฟล้วน ๆ ไม่ใช่คำแนะนำการลงทุน — คุม risk/SL ตามระบบตัวเอง*"]
         return "\n".join(parts)
 
@@ -142,6 +164,10 @@ def render_card(a: dict, min_rr: float = 1.5, high_rr: float = 8.0,
               "| Signal | Reading | → |", "|---|---|:-:|"]
     for c in a.get("confluence", []):
         parts.append(f"| **{c['signal']}** | {c['reading']} | {_arrow(c.get('dir','neutral'))} |")
+
+    cs = candle_section(a)
+    if cs:
+        parts += ["", cs]
 
     parts += ["", _render_setup("PRIMARY", p, min_rr, high_rr, min_atr_mult)]
     if a.get("alternate"):

@@ -23,7 +23,7 @@ from __future__ import annotations
 import os
 from typing import Literal, Optional
 from pydantic import BaseModel, Field
-from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP, Image
 
 from smc_core import render_card
 
@@ -58,9 +58,42 @@ class InvalidationRow(BaseModel):
     action: str = Field(description="สิ่งที่ต้องทำเมื่อเงื่อนไขนั้นเกิด (Thai)")
 
 
+PATTERNS = Literal[
+    "bullish_engulfing", "bearish_engulfing", "hammer", "shooting_star",
+    "morning_star", "evening_star", "three_white_soldiers", "three_black_crows",
+    "piercing_line", "dark_cloud_cover", "tweezer_bottom", "tweezer_top",
+    "marubozu_bull", "marubozu_bear", "doji", "inside_bar", "none",
+]
+
+
+class CandleRead(BaseModel):
+    """แท่ง 3-5 แท่งขวาสุด — ส่งเป็น 'ข้อเท็จจริงที่อ่านได้' เท่านั้น ห้ามสรุปเป็น % เอง"""
+    pattern: PATTERNS = Field(description=
+        "engulfing = body คลุม body แท่งก่อนหน้าทั้งแท่ง | pin bar = ไส้ >= 50% ของ range "
+        "| ไม่เข้าเกณฑ์ชัด = 'none' ห้ามยัดชื่อ pattern ให้ดูดี")
+    location: Literal["at_demand", "at_supply", "at_ob", "at_fvg", "mid_move"] = Field(
+        description="แท่งสัญญาณยืนตรงไหน — mid_move จะโดนทอนน้ำหนัก 60% (กฎห้ามไล่ราคา)")
+    body_strength: float = Field(ge=0.0, le=1.0, description="body ÷ range ของแท่งสัญญาณ")
+    confirmed: bool = Field(description="แท่งปิดแล้ว=true / กำลังวิ่งอยู่=false (ทอน 40%)")
+    htf_align: Optional[Literal["with", "against", "unconfirmed"]] = Field(default=None,
+        description="ไม่ส่งก็ได้ — ระบบอ่านจากแถว confluence 'HTF alignment' ให้เอง")
+    sweep: Optional[Literal["seen", "waiting", "none"]] = Field(default=None,
+        description="ไม่ส่งก็ได้ — ระบบอ่านจากแถว confluence 'Liquidity sweep' ให้เอง")
+    in_kill_zone: Optional[bool] = Field(default=None,
+        description="ไม่ส่งก็ได้ — ระบบอ่านจากแถว confluence 'Session' ให้เอง")
+
+
+class Candle(BaseModel):
+    o: float
+    h: float
+    l: float
+    c: float
+
+
 class Analysis(BaseModel):
     symbol: str
-    price: float
+    price: Optional[float] = Field(default=None,
+        description="ราคาปัจจุบัน — None ได้เฉพาะ mode='pattern_only'")
     htf_trend: Literal["up", "down", "range"]
     narrative: str = Field(description="บทวิเคราะห์ความเรียง 3-6 ประโยค (Thai)")
     current_price_verdict: str = Field(description="เข้าตอนนี้คุ้มไหม 1 บรรทัด (Thai)")
@@ -70,6 +103,14 @@ class Analysis(BaseModel):
     invalidation: Optional[list[InvalidationRow]] = Field(default=None,
         description="ตาราง 'ถ้าผิดทางทำไง' — เงื่อนไขที่ล้มแผนหลัก + การกระทำ (แนะนำให้ใส่)")
     verdict: str = Field(description="สรุป: เอาฝั่งไหน + รออะไร + ถ้า SL โดนแปลว่าอะไร (Thai)")
+    mode: Literal["full", "pattern_only"] = Field(default="full",
+        description="pattern_only = รูป crop เฉพาะแท่งเทียน ไม่มีแกนราคา -> ตอบแค่ pattern + bias%")
+    atr: Optional[float] = Field(default=None,
+        description="ATR ของ entry TF — ***ต้องมีถึงจะวาดรูป forecast ได้*** ไม่มี = ไม่วาด")
+    candle_read: Optional[CandleRead] = Field(default=None,
+        description="ผลอ่านแท่งเทียน -> ระบบคำนวณ BUY/SELL % ให้เอง ห้ามเขียน % เอง")
+    recent_candles: Optional[list[Candle]] = Field(default=None,
+        description="OHLC 5-10 แท่งขวาสุด (ประมาณจากแกนราคาได้ ไม่ต้องเป๊ะ) ใช้วาดรูป forecast")
 
 
 mcp = FastMCP(
@@ -79,8 +120,25 @@ mcp = FastMCP(
 )
 
 
+def _forecast_image(a: dict):
+    """คืน (png_bytes|None, error_note|None) — วาดไม่ได้ต้องไม่ล้มการ์ด แต่ต้องบ่นให้เห็น"""
+    if not a.get("candle_read"):
+        return None, None
+    try:
+        from candle import normalize_candle_read, resolve_context, candle_bias
+        from forecast import forecast_png
+        cr = normalize_candle_read(a["candle_read"])
+        htf, sweep, kz, _ = resolve_context(a, cr)
+        png = forecast_png(a, candle_bias(cr, htf, sweep, kz))
+        if png is None:
+            return None, "⚠️ ไม่ได้วาดรูป forecast: ไม่มีค่า `atr` หรือ `price`"
+        return png, None
+    except Exception as e:
+        return None, f"⚠️ วาดรูป forecast ไม่สำเร็จ: `{type(e).__name__}: {e}`"
+
+
 @mcp.tool()
-def render_setup_card(analysis: Analysis, min_rr: float = 1.5, high_rr: float = 8.0) -> str:
+def render_setup_card(analysis: Analysis, min_rr: float = 1.5, high_rr: float = 8.0):
     """
     Turn an SMC chart analysis into the finished Thai setup card.
 
@@ -98,7 +156,14 @@ def render_setup_card(analysis: Analysis, min_rr: float = 1.5, high_rr: float = 
 
     Returns Markdown ready to show the user.
     """
-    return render_card(analysis.model_dump(), min_rr=min_rr, high_rr=high_rr)
+    a = analysis.model_dump()
+    card = render_card(a, min_rr=min_rr, high_rr=high_rr)
+    png, note = _forecast_image(a)
+    if note:
+        card += f"\n\n{note}"
+    if png is None:
+        return card
+    return [card, Image(data=png, format="png")]
 
 
 # lightweight endpoint for uptime/keep-alive pings (cron-job.org, etc.)

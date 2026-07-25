@@ -1,2 +1,4 @@
 mcp
 pydantic
+
+Pillow>=10.0
