@@ -1,4 +1,4 @@
-mcp
-pydantic
+mcp>=1.12,<2
+pydantic>=2,<3
 
-Pillow>=10.0
+Pillow>=10.0,<13
