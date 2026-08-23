@@ -6,7 +6,8 @@ forecast.py — ฉายแท่งเทียนคาดการณ์ + �
 Claude ส่ง recent_candles (OHLC 5-10 แท่งขวาสุด) มา
 ส่วนแท่งคาดการณ์ ทิศทาง ระยะ กรวยความไม่แน่นอน = คำนวณจาก candle_bias + ATR
 
-*** ป้ายในรูปเป็นอังกฤษ/ตัวเลขล้วน เพราะ Render ไม่มีฟอนต์ไทย ***
+*** ฟอนต์ไทย: bundle ./fonts/Garuda.ttf ไว้ในรีโป (Render ไม่มีฟอนต์ไทยติดมา) ***
+    ถ้าไฟล์หาย ป้ายไทยจะกลายเป็นกล่องสี่เหลี่ยม □□□ ไม่ error
 """
 
 from __future__ import annotations
@@ -44,6 +45,9 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 # เรียงตามลำดับความชอบ: ฟอนต์ในรีโป -> Linux -> Windows -> macOS
 FONT_PATHS = (
     os.path.join(_HERE, "fonts", "NotoSansThai-Regular.ttf"),   # วางเองได้ รองรับไทย
+    os.path.join(_HERE, "fonts", "Garuda.ttf"),                 # bundled: TLWG Garuda รองรับไทย
+    "/usr/share/fonts/truetype/tlwg/Garuda.ttf",                # ถ้าเครื่องมี fonts-thai-tlwg
+    "/usr/share/fonts/truetype/tlwg/Loma.ttf",
     os.path.join(_HERE, "fonts", "DejaVuSans.ttf"),
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
@@ -227,12 +231,23 @@ def draw_forecast_png(analysis: Dict[str, Any], bias: Dict[str, Any],
 
     # header
     side = bias["side"]
-    d.text((PAD_L, 8), f"{analysis.get('symbol', 'XAUUSD')}  {analysis['price']:,.2f}",
-           font=f13, fill=TXT)
-    hx = PAD_L + 210
-    d.text((hx, 10), f"BUY {bias['buy_pct']}%", font=f11,
-           fill=UP if side == "BUY" else TXT_DIM)
-    d.text((hx + 80, 10), f"SELL {bias['sell_pct']}%", font=f11,
+    # เดิม hx = PAD_L + 210 ตายตัว -> หัวเรื่องภาษาไทยยาวกว่านั้นเสมอ badge เลยไปทับ
+    # ตอนนี้: วัดความกว้างจริง วาง badge ต่อท้ายหัวเรื่อง และห้ามล้ำเข้าเขต NOW/projection (xs)
+    buy_t = f"BUY {bias['buy_pct']}%"
+    sell_t = f"SELL {bias['sell_pct']}%"
+    gap = 10
+    badge_w = int(d.textlength(buy_t, font=f11) + gap + d.textlength(sell_t, font=f11))
+    hx_max = int(xs) - badge_w - 14
+    _title = f"{analysis.get('symbol', 'XAUUSD')}  {analysis['price']:,.2f}"
+    _max = max(80, hx_max - PAD_L - 20)
+    if d.textlength(_title, font=f13) > _max:
+        while _title and d.textlength(_title + "\u2026", font=f13) > _max:
+            _title = _title[:-1]
+        _title += "\u2026"
+    d.text((PAD_L, 8), _title, font=f13, fill=TXT)
+    hx = min(PAD_L + int(d.textlength(_title, font=f13)) + 20, hx_max)
+    d.text((hx, 10), buy_t, font=f11, fill=UP if side == "BUY" else TXT_DIM)
+    d.text((hx + int(d.textlength(buy_t, font=f11)) + gap, 10), sell_t, font=f11,
            fill=DOWN if side == "SELL" else TXT_DIM)
 
     img = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")

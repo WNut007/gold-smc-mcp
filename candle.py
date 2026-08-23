@@ -88,51 +88,115 @@ def normalize_candle_read(cr: Optional[Dict[str, Any]]) -> Optional[Dict[str, An
 
 # ---------------------------------------------------------------- context
 
+NEUTRAL_PATTERNS = ("doji", "inside_bar", "none")
+
+_KZ_OUT = ("นอก", "ตลาดปิด", "ปิดตลาด", "สุดสัปดาห์", "weekend", "closed", "นอกเวลา")
+_KZ_IN = ("kill zone", "killzone", "london", "ลอนดอน", "new york", "นิวยอร์ก",
+          "overlap", "โอเวอร์แลป", "ny session")
+
+
+def pattern_sign(pattern: str) -> int:
+    """+1 bullish / -1 bearish / 0 = ไม่มีสัญญาณแท่งเทียน (doji, inside_bar, none)"""
+    base = PATTERN_SCORE.get(pattern, 0)
+    return 1 if base > 0 else (-1 if base < 0 else 0)
+
+
+def _htf_align(analysis: Dict[str, Any], sign: int) -> Optional[str]:
+    """
+    with/against จาก htf_trend ซึ่งเป็นฟิลด์บังคับของ Analysis อยู่แล้ว
+    -> ไม่ต้องพึ่งการ match คำไทยใน reading (เปราะมาก พลาดเงียบ ๆ)
+    fallback: dir ของแถว confluence ที่ชื่อมี 'htf'
+    """
+    if sign == 0:
+        return None
+    trend = str(analysis.get("htf_trend") or "").strip().lower()
+    if trend not in ("up", "down"):
+        for row in (analysis.get("confluence") or []):
+            if "htf" not in str(row.get("signal", "")).lower():
+                continue
+            d = str(row.get("dir", "")).strip().lower()
+            if d in ("up", "down"):
+                trend = d
+                break
+            read = str(row.get("reading", ""))
+            if "สวน" in read:
+                return "against"
+            if "ตาม" in read:
+                return "with"
+    if trend == "up":
+        return "with" if sign > 0 else "against"
+    if trend == "down":
+        return "with" if sign < 0 else "against"
+    return None
+
+
+def _sweep_from_confluence(analysis: Dict[str, Any]) -> Optional[str]:
+    for row in (analysis.get("confluence") or []):
+        sig = str(row.get("signal", "")).lower()
+        if "sweep" not in sig and "liquid" not in sig:
+            continue
+        read = str(row.get("reading", ""))
+        low = read.lower()
+        # เช็คเชิงลบก่อนเสมอ — "ไม่เห็น sweep" มีคำว่า "เห็น sweep" ซ่อนอยู่ข้างใน
+        if any(k in read for k in ("ยังไม่", "ไม่เห็น", "ไม่มี")) or "not yet" in low:
+            return "waiting" if ("รอ" in read or "ยังไม่" in read) else "none"
+        if any(k in read for k in ("เห็น", "เกิด", "กวาด")) or any(k in low for k in ("seen", "swept")):
+            return "seen"
+        if "รอ" in read or "waiting" in low:
+            return "waiting"
+    return None
+
+
+def _kill_zone_from_confluence(analysis: Dict[str, Any]) -> Optional[bool]:
+    for row in (analysis.get("confluence") or []):
+        sig = str(row.get("signal", "")).lower()
+        if "session" not in sig and "kill" not in sig and "เวลา" not in sig:
+            continue
+        read = str(row.get("reading", ""))
+        low = read.lower()
+        if any(k in low for k in _KZ_OUT):
+            return False
+        if any(k in low for k in _KZ_IN):
+            return True
+    return None
+
 
 def resolve_context(analysis: Dict[str, Any],
                     cr: Dict[str, Any]) -> Tuple[str, str, bool, List[str]]:
     """
     หา htf_align / sweep / in_kill_zone
-    ลำดับ: ค่าที่ส่งมาตรง ๆ -> อ่านจากแถว confluence -> default แบบอนุรักษ์นิยม
+    ลำดับ: ค่าที่ส่งมาตรง ๆ -> โครงสร้าง (htf_trend / dir) -> คำในแถว confluence -> default
     default ต้อง "ทำให้แย่ลง" เสมอ (silent failure ห้ามทำให้ % ดูดีขึ้น)
     """
     notes: List[str] = []
+    sign = pattern_sign(cr["pattern"])
+
     htf = cr.get("htf_align")
+    if htf not in ("with", "against", "unconfirmed"):
+        htf = _htf_align(analysis, sign)
+
     sweep = cr.get("sweep")
+    if sweep not in ("seen", "waiting", "none"):
+        sweep = _sweep_from_confluence(analysis)
+
     kz = cr.get("in_kill_zone")
+    if kz is None:
+        kz = _kill_zone_from_confluence(analysis)
 
-    for row in (analysis.get("confluence") or []):
-        sig = str(row.get("signal", "")).lower()
-        read = str(row.get("reading", ""))
-        if htf is None and "htf" in sig:
-            if "สวน" in read:
-                htf = "against"
-            elif "ยังไม่" in read or "ไม่ยืนยัน" in read:
-                htf = "unconfirmed"
-            elif "ตาม" in read:
-                htf = "with"
-        if sweep is None and ("sweep" in sig or "liquid" in sig):
-            if "ไม่เห็น" in read:
-                sweep = "none"
-            elif "รอ" in read:
-                sweep = "waiting"
-            elif "เห็น" in read:
-                sweep = "seen"
-        if kz is None and ("session" in sig or "kill" in sig):
-            if "นอก" in read:
-                kz = False
-            elif "ใน" in read:
-                kz = True
-
+    if sign == 0:
+        notes.append("pattern เป็นกลาง → ไม่นับ HTF/sweep/session เป็น edge")
     if htf not in ("with", "against", "unconfirmed"):
         htf = "unconfirmed"
-        notes.append("HTF ไม่ระบุ → นับเป็น 'ยังไม่ยืนยัน'")
+        if sign != 0:
+            notes.append("HTF ไม่ระบุ → นับเป็น 'ยังไม่ยืนยัน'")
     if sweep not in ("seen", "waiting", "none"):
         sweep = "none"
-        notes.append("Sweep ไม่ระบุ → นับเป็น 'ไม่เห็น'")
+        if sign != 0:
+            notes.append("Sweep ไม่ระบุ → นับเป็น 'ไม่เห็น'")
     if kz is None:
         kz = False
-        notes.append("Session ไม่ระบุ → นับเป็น 'นอก kill zone'")
+        if sign != 0:
+            notes.append("Session ไม่ระบุ → นับเป็น 'นอก kill zone'")
     return htf, sweep, bool(kz), notes
 
 
@@ -152,7 +216,9 @@ def candle_bias(cr: Dict[str, Any], htf_align: str, sweep: str,
     p = cr["pattern"]
     base = PATTERN_SCORE[p]
     score = base * LOCATION_MULT[cr["location"]]
-    sign = 1 if base >= 0 else -1
+    # pattern เป็นกลาง (doji / inside_bar / none) = ไม่มีสัญญาณ
+    # -> sign = 0 ทำให้ context ทุกตัวคูณศูนย์ ไม่ปั้น edge ขึ้นมาเอง
+    sign = 1 if base > 0 else (-1 if base < 0 else 0)
 
     if htf_align == "with":
         score += 25 * sign
